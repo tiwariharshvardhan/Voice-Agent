@@ -12,7 +12,7 @@ from websockets.asyncio.client import connect as ws_connect
 
 SSL_CTX = ssl.create_default_context(cafile=certifi.where())
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from dotenv import load_dotenv
 
 import banking_tools
@@ -331,6 +331,12 @@ class Session:
                 await self.sarvam_ws.close()
             except Exception:
                 pass
+
+
+@app.get("/persona/telecom", response_class=PlainTextResponse)
+async def telecom_persona():
+    """The browser fetches the phone persona from here so there is one copy."""
+    return telecom_tools.SYSTEM_PROMPT
 
 
 @app.websocket("/ws")
