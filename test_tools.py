@@ -1,5 +1,6 @@
 """Self-check for banking tools + streamed tool-call reassembly. Run: python3 test_tools.py"""
 import json
+import re
 
 from banking_tools import new_account, get_balance, recent_transactions, block_card, execute_tool
 from main import accumulate_tool_calls
@@ -238,6 +239,50 @@ assert t.ws.sent == []
 
 asyncio.run(t.transfer("9812304567"))
 assert t.ws.sent == [{"event": "transfer", "target": "9812304567"}]
+
+
+# --- speech-ready tool output (the model must never do the conversion) ---
+tacc = tt.new_account()          # `t` is a PhoneTransport by this point in the file
+assert tt._rupees(12.50) == "12 rupees 50 paise"      # was "₹12.5" -> "do point five"
+assert tt._rupees(299) == "299 rupees"
+assert tt._rupees(0.05) == "0 rupees 5 paise"
+assert tt._data("0.4GB") == "400 MB"        # was read aloud as "chaar point zero"
+assert tt._data("1.5GB") == "1.5 GB"
+assert tt._data("unlimited") == "unlimited"
+assert tt._spoken_date("2026-08-14") == "14 August 2026"
+assert tt._spoken_date("26 July 2026, 6 PM") == "26 July 2026, 6 PM"   # already spoken, passes through
+for s in (tt.get_account(tacc), tt.get_recent_charges(tacc), tt.check_number_status(tacc, "9812304567")):
+    assert "₹" not in s, s                            # prompt forbids currency symbols
+    assert not re.search(r"\d{4}-\d{2}-\d{2}", s), s  # and ISO dates read as "dash"
+
+# --- dispatch tolerates invented args, still reports missing required ones ---
+assert tt.execute_tool("get_account", '{"n": 1}', tacc).startswith("Plan:")
+assert tt.execute_tool("get_recent_charges", '{"n": 2, "bogus": "x"}', tacc).count(";") == 1
+assert tt.execute_tool("check_outage", '{"wrong_key": "x"}', tacc).startswith("error")
+assert execute_tool("get_balance", '{"n": 9}', acc).startswith("Balance")
+
+# --- trim_history: never leave a tool message without its assistant call ---
+def _mk(turns):
+    h = [{"role": "system", "content": "s"}]
+    for i in range(turns):
+        h += [{"role": "user", "content": f"u{i}"},
+              {"role": "assistant", "content": None, "tool_calls": [{"id": "c"}]},
+              {"role": "tool", "tool_call_id": "c", "content": "r"},
+              {"role": "assistant", "content": f"a{i}"}]
+    return h
+
+h = _mk(12)
+main.trim_history(h, cap=20)
+assert h[0]["role"] == "system"          # system prompt survives
+assert h[1]["role"] == "user"            # cut landed on a turn boundary
+assert len(h) <= 20
+roles = [m["role"] for m in h]
+assert all(roles[i - 1] == "assistant" for i, r in enumerate(roles) if r == "tool")
+
+h = _mk(2)                                # under the cap: untouched
+before = list(h)
+main.trim_history(h, cap=20)
+assert h == before
 
 
 print("all checks passed")

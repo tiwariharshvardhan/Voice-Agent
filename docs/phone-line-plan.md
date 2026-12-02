@@ -30,22 +30,37 @@ the cheapest latency lever available and is changeable mid-session.
 **Not built:** outbound (`add_lead`), abuse controls (3.10), the call-me form
 (3.11). **Not possible yet:** a real call — needs KYC and a DID.
 
-### Found while testing, worth fixing
+### Found while testing
 
-1. **gpt-oss invents arguments for no-arg tools.** Saw
-   `get_account({"n":1})` → `error: invalid tool or arguments`, then a retry
-   with `{}`. The hop-loop self-corrects, but it costs a round trip mid-call.
-   Intermittent (1 of 2 runs). Making dispatch ignore unknown kwargs kills it.
-2. **Money read wrong.** `₹12.5` was spoken as "do point five rupees" — the 12
-   became "do". A prompt or tool-format issue, and it's the single worst class
-   of error for a telecom bot.
-3. **Dates leak their punctuation.** `2026-08-14` became "twenty twenty six
-   dash fourteen August". The tool returns ISO dates and the prompt's
-   no-special-characters rule does not survive the tool result.
-4. **STT hallucinated on synthetic silence** — appended "साया हमारा नासोहा।" to
-   a correct transcript. Probably an artifact of feeding a constant A-law
-   silence byte; real carrier lines carry comfort noise. Watch for it on a real
-   call before treating it as a bug.
+1. ~~gpt-oss invents arguments for no-arg tools~~ — **fixed.** Both dispatchers
+   now drop keys the function doesn't accept (`inspect.signature`), so
+   `get_account({"n":1})` succeeds instead of burning a hop. A missing
+   **required** argument still raises, so the model is still told about that.
+2. ~~Money read wrong~~ — **fixed at the source.** `₹12.5` is now
+   `12 rupees 50 paise` before the model ever sees it. Verified spoken back as
+   "twelve rupees fifty paise".
+3. ~~Dates leak their punctuation~~ — **fixed at the source.** ISO dates render
+   as `14 August 2026`.
+4. ~~Data units read wrong~~ — **fixed.** `0.4GB` was spoken as "chaar point
+   zero gigabytes" (4.0, not 0.4). Now `400 MB`.
+5. **STT hallucinated on synthetic silence** — still open, still probably a test
+   artifact. Watch on a real call.
+
+**The root cause of 2–4 was the same:** the prompt forbids currency symbols,
+digits and punctuation, but the *tool results* were full of `₹`, `2026-08-14`
+and `0.4GB`. The tools were fighting the prompt. Tool output is now written the
+way it should be spoken, so the model transcribes instead of converting.
+
+### Still open: reply length
+
+Replies run **11–17 s of audio** against a prompt that asks for 2–3 sentences.
+The model recites the whole tool result rather than answering the question
+asked. That is the biggest remaining demo problem — a caller who asks for their
+balance should not get their plan, validity and data allowance too.
+
+Prompt work, not code, and it needs a decision first: the persona now exists
+twice (`telecom_tools.SYSTEM_PROMPT` and the `telecom:` literal in
+`index.html`). Tuning it means editing both, or serving one from Python.
 
 ---
 

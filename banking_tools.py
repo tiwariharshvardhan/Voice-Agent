@@ -1,4 +1,5 @@
 import copy
+import inspect
 import json
 
 ACCOUNT_TEMPLATE = {
@@ -52,7 +53,12 @@ def execute_tool(name, args_json, account):
     returns an error string so the model recovers next pass — never crashes the turn."""
     try:
         args = json.loads(args_json) if args_json and args_json.strip() else {}
-        return str(TOOL_FUNCS[name](account, **args))
+        fn = TOOL_FUNCS[name]
+        # Models invent arguments for no-arg tools (seen: get_account({"n":1})).
+        # Dropping unknown keys saves a wasted hop mid-call; a missing REQUIRED
+        # one still raises below, so the model is still told about that.
+        args = {k: v for k, v in args.items() if k in inspect.signature(fn).parameters}
+        return str(fn(account, **args))
     except Exception:
         return "error: invalid tool or arguments"
 

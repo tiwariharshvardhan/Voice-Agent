@@ -4,6 +4,7 @@ import os
 import json
 import re
 import ssl
+import time
 from urllib.parse import urlencode
 import certifi
 import httpx
@@ -38,6 +39,8 @@ ELEVENLABS_LANG_MODELS = {"eleven_flash_v2_5", "eleven_turbo_v2_5"}
 SARVAM_STT_WS = "wss://api.sarvam.ai/speech-to-text-realtime/ws"
 SARVAM_MODEL  = os.getenv("SARVAM_MODEL", "saaras:v4")   # saaras:v3-realtime to fall back
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")   # https origin VoiceLink reaches us on
+MAX_CALL_SECONDS     = int(os.getenv("MAX_CALL_SECONDS", "300"))      # a stuck call bills until someone notices
+MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "40"))   # a call has no page refresh to reset it
 
 DEBUG = os.getenv("SARVAM_DEBUG") == "1"   # set SARVAM_DEBUG=1 to log the full Sarvam wire traffic
 
@@ -130,6 +133,21 @@ async def sarvam_reader(sarvam_ws, transcript_queue: asyncio.Queue, on_vad=None)
 @app.get("/")
 async def get():
     return HTMLResponse(open("index.html").read())
+
+
+def trim_history(history: list, cap: int = MAX_HISTORY_MESSAGES) -> None:
+    """Drop the oldest turns in place, always keeping the system prompt.
+
+    Cuts only immediately before a user message. Slicing between an assistant
+    tool_calls message and its tool replies would leave a dangling tool message,
+    which 400s the next Groq request — the same trap the interrupt rollback avoids.
+    """
+    if len(history) <= cap:
+        return
+    for i in range(1, len(history)):
+        if history[i].get("role") == "user" and len(history) - i + 1 <= cap:
+            del history[1:i]
+            return
 
 
 def _on_turn_done(task) -> None:
@@ -267,6 +285,7 @@ class Session:
             await self.transport.send_json({"type": "ready"})
             return
 
+        trim_history(self.history)
         turn_start = len(self.history)
         if not greeting:
             print(f"[USER] {transcript}")
@@ -616,6 +635,7 @@ async def voicelink_webhook(req: Request):
 async def phone_endpoint(ws: WebSocket):
     await ws.accept()
     print(f"[phone] stream open call_id={ws.query_params.get('call_id', '')}")
+    call_start = time.monotonic()
 
     transport = PhoneTransport(ws)
     session   = Session(transport)
@@ -647,6 +667,9 @@ async def phone_endpoint(ws: WebSocket):
     try:
         while True:
             raw = await ws.receive_text()
+            if time.monotonic() - call_start > MAX_CALL_SECONDS:
+                print(f"[phone] duration cap {MAX_CALL_SECONDS}s hit — ending call")
+                break
             try:
                 msg = json.loads(raw)
             except json.JSONDecodeError:

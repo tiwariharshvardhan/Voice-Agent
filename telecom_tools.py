@@ -1,7 +1,10 @@
 """Telecom customer-care toolset. Mock data, per-connection state.
 Design: docs/telecom-agent-design.md"""
 import copy
+import inspect
 import json
+import re
+from datetime import datetime
 
 ACCOUNT_TEMPLATE = {
     "name": "Rahul Sharma",
@@ -24,13 +27,38 @@ ACCOUNT_TEMPLATE = {
     },
     "tickets": {
         "TKT-4796": {"category": "network", "description": "Call drops in Sector 12",
-                     "status": "in progress", "eta": "2026-07-26, 6 PM"},
+                     "status": "in progress", "eta": "26 July 2026, 6 PM"},
     },
     "next_ticket": 4821,
 }
 
 # ponytail: static outage table; wire a real status API if this ever leaves demo
 OUTAGES = {"sector 15": "Fiber cut — restoration expected today by 6 PM"}
+
+
+def _rupees(amount):
+    """Speech-ready money. The prompt forbids currency symbols, and the model read
+    "₹12.5" aloud as "do point five" — so never leave it the conversion to do."""
+    rupees, paise = divmod(round(float(amount) * 100), 100)
+    return f"{rupees} rupees {paise} paise" if paise else f"{rupees} rupees"
+
+
+def _data(amount):
+    """0.4GB -> 400 MB. The model read "0.4GB" aloud as "chaar point zero"."""
+    m = re.match(r"^([\d.]+)\s*GB$", str(amount).strip(), re.I)
+    if not m:
+        return str(amount)
+    gb = float(m.group(1))
+    return f"{int(round(gb * 1000))} MB" if gb < 1 else f"{gb:g} GB"
+
+
+def _spoken_date(iso):
+    """2026-08-14 -> 14 August 2026. ISO dates were read out as "dash"."""
+    try:
+        d = datetime.strptime(str(iso), "%Y-%m-%d")
+    except ValueError:
+        return str(iso)
+    return f"{d.day} {d.strftime('%B')} {d.year}"
 
 
 def new_account():
@@ -40,15 +68,16 @@ def new_account():
 
 def get_account(account):
     p = account["plan"]
-    return (f"Plan: {p['name']} ({p['type']}), ₹{p['price']}, {p['data_per_day']}/day, "
-            f"valid till {p['validity_end']}. Talktime balance: ₹{account['balance']}. "
-            f"Data left today: {account['data_left_today']}.")
+    return (f"Plan: {p['name']} ({p['type']}), {_rupees(p['price'])}, "
+            f"{_data(p['data_per_day'])} per day, valid till {_spoken_date(p['validity_end'])}. "
+            f"Talktime balance: {_rupees(account['balance'])}. "
+            f"Data left today: {_data(account['data_left_today'])}.")
 
 
 def get_recent_charges(account, n=5):
     n = max(1, min(int(n), 5))  # never trust model-supplied sizes
     return "; ".join(
-        f"{c['date']}: {c['desc']} ₹{c['amount']} ({c['type']})"
+        f"{_spoken_date(c['date'])}: {c['desc']} {_rupees(c['amount'])} ({c['type']})"
         for c in account["charges"][:n]
     )
 
@@ -71,8 +100,8 @@ def check_number_status(account, number):
         return ("This number is not linked to your registered ID, so its details "
                 "can't be shared on this call. The registered owner can call us, "
                 "or visit a store with their ID proof.")
-    return (f"Number ending {digits[-4:]}: {info['status']} since {info['deactivated_on']}, "
-            f"recoverable until {info['recoverable_until']} with the same "
+    return (f"Number ending {digits[-4:]}: {info['status']} since {_spoken_date(info['deactivated_on'])}, "
+            f"recoverable until {_spoken_date(info['recoverable_until'])} with the same "
             f"{info['plan_type']} plan type. Recovery: one store visit with ID proof, "
             f"or register a reactivation request on this call.")
 
@@ -117,7 +146,12 @@ def execute_tool(name, args_json, account):
     returns an error string so the model recovers next pass — never crashes the turn."""
     try:
         args = json.loads(args_json) if args_json and args_json.strip() else {}
-        return str(TOOL_FUNCS[name](account, **args))
+        fn = TOOL_FUNCS[name]
+        # Models invent arguments for no-arg tools (seen: get_account({"n":1})).
+        # Dropping unknown keys saves a wasted hop mid-call; a missing REQUIRED
+        # one still raises below, so the model is still told about that.
+        args = {k: v for k, v in args.items() if k in inspect.signature(fn).parameters}
+        return str(fn(account, **args))
     except Exception:
         return "error: invalid tool or arguments"
 
